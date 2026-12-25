@@ -32,10 +32,10 @@ jobs:
               out.append(lines[i]); i+=1
           s=''.join(out)
           s=s.replace('One-shot encryption must report the padded length','One-shot encryption must report the full output length (for CBC_PAD, the padded length)')
-          anchor='let outl = self.decrypt_update(cipher, plain)?;'
+          anchor='fn decrypt(&mut self, cipher: &[u8], plain: &mut [u8]) -> Result<usize> {'
           assert anchor in s
           add='let needed = self.decryption_len(cipher.len(), true)?;\n        if plain.len() < needed { return Err(error::Error::buf_too_small(needed)); }\n        '
-          s=s.replace(anchor,add+anchor,1)
+          s=s.replace(anchor,anchor+chr(10)+'        '+add,1)
           p.write_text(s)
           PY
           git diff

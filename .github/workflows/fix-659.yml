@@ -1,0 +1,46 @@
+name: fix-659
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: sudo apt-get update && sudo apt-get install -y libssl-dev libsqlite3-dev libnss3-dev pkg-config clang
+      - run: |
+          set -eux
+          git config user.name solohackerzorg
+          git config user.email 97465342+solohackerzorg@users.noreply.github.com
+          git remote add upstream https://github.com/latchset/kryoptic.git
+          git fetch upstream main
+          git fetch origin fix/aes-cbc-pad-encrypt-buffer-too-small
+          git checkout -B fix/aes-cbc-pad-encrypt-buffer-too-small origin/fix/aes-cbc-pad-encrypt-buffer-too-small
+          git rebase upstream/main
+          python3 - <<'PY'
+          import pathlib
+          p=pathlib.Path('src/ossl/aes.rs'); lines=p.read_text().splitlines(True)
+          out=[]; i=0
+          while i < len(lines):
+              if 'if self.mech == CKM_AES_CBC_PAD {' in lines[i]:
+                  i+=1
+                  while lines[i].strip() != '}':
+                      out.append(lines[i][4:] if lines[i].startswith('            ') else lines[i]); i+=1
+                  i+=1; continue
+              out.append(lines[i]); i+=1
+          s=''.join(out)
+          s=s.replace('One-shot encryption must report the padded length','One-shot encryption must report the full output length (for CBC_PAD, the padded length)')
+          anchor='let outl = self.decrypt_update(cipher, plain)?;'
+          assert anchor in s
+          add='let needed = self.decryption_len(cipher.len(), true)?;\n        if plain.len() < needed { return Err(error::Error::buf_too_small(needed)); }\n        '
+          s=s.replace(anchor,add+anchor,1)
+          p.write_text(s)
+          PY
+          git diff
+          cargo test test_aes_cbc_pad_encrypt_buffer_too_small_reports_padded_len
+          git add -A; git reset --soft upstream/main
+          git commit -m "Report padded length for one-shot AES-CBC-PAD encrypt into a short buffer" -m "Fixes #652. Always check encryption_len() before one-shot encrypting (correct for every cipher) and, for symmetry, decryption_len() before decrypting, returning buffer_too_small with the needed length before consuming input so the caller can retry." -m "Signed-off-by: Muhammad Naseer <97465342+solohackerzorg@users.noreply.github.com>"
+          git diff --stat upstream/main HEAD
+          git push --force-with-lease origin fix/aes-cbc-pad-encrypt-buffer-too-small

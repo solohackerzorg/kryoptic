@@ -1,0 +1,105 @@
+name: fix-658-659
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install deps
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev libsqlite3-dev libnss3-dev pkg-config clang
+      - name: Fix 658 and 659, squash, push
+        run: |
+          set -eux
+          git config user.name solohackerzorg
+          git config user.email 97465342+solohackerzorg@users.noreply.github.com
+          git remote add upstream https://github.com/latchset/kryoptic.git
+          git fetch upstream main
+          git fetch origin fix/read-only-copy-destroy fix/aes-cbc-pad-encrypt-buffer-too-small
+          git checkout -B fix/read-only-copy-destroy origin/fix/read-only-copy-destroy
+          git rebase upstream/main
+          python3 - <<'PY'
+          import pathlib
+          for p in pathlib.Path('src').rglob('*.rs'):
+              s=p.read_text(); o=s
+              s=s.replace('!session.is_writable()','!crate::token::Token::session_is_writable(session.get_session_info())')
+              s=s.replace('let writable = session.is_writable();','let session_info = session.get_session_info().clone();')
+              s=s.replace('session.is_writable()','session.get_session_info()')
+              s=s.replace('writable: bool,','session_info: &CK_SESSION_INFO,')
+              s=s.replace('if !writable {','if !Self::session_is_writable(session_info) {')
+              s=s.replace('self.insert_object(s_handle, writable,','self.insert_object(s_handle, session_info,')
+              s=s.replace('insert_object(s_handle, writable,','insert_object(s_handle, &session_info,')
+              s=s.replace('insert_object(CK_INVALID_HANDLE, true,','insert_object(CK_INVALID_HANDLE, &CK_SESSION_INFO { slotID: 0, state: CKS_RW_PUBLIC_SESSION, flags: 0 },')
+              if s!=o:
+                  p.write_text(s); print('edited',p)
+          p=pathlib.Path('src/token.rs'); s=p.read_text()
+          helper='    /// Returns whether the session described by `session_info` is read-write.\n    pub fn session_is_writable(session_info: &CK_SESSION_INFO) -> bool {\n        matches!(\n            session_info.state,\n            CKS_RW_PUBLIC_SESSION | CKS_RW_USER_FUNCTIONS | CKS_RW_SO_FUNCTIONS\n        )\n    }\n\n'
+          assert 'pub fn session_is_writable' not in s
+          s=s.replace('    pub fn insert_object(',helper+'    pub fn insert_object(',1)
+          p.write_text(s)
+          PY
+          grep -rn "writable" src/fns/keymgmt.rs src/fns/objmgmt.rs src/token.rs src/tests/mod.rs || true
+          cargo fmt
+          git diff --stat
+          cargo test test_read_only_copy_destroy_token_object
+          git add -A
+          git reset --soft upstream/main
+          git commit -m "Reject read-only copy/destroy of token objects" -m "Copying or destroying a token object in a read-only session must fail with CKR_SESSION_READ_ONLY, including a copy that inherits CKA_TOKEN=true from the source object. Pass &CK_SESSION_INFO (via session.get_session_info()) into Token::insert_object/create_object/copy_object and check writability with a Token::session_is_writable helper that takes &CK_SESSION_INFO. Session objects remain allowed in read-only sessions." -m "Signed-off-by: Muhammad Naseer <97465342+solohackerzorg@users.noreply.github.com>"
+          git log --oneline upstream/main..HEAD
+          git push --force-with-lease origin fix/read-only-copy-destroy
+          git checkout -B fix/aes-cbc-pad-encrypt-buffer-too-small origin/fix/aes-cbc-pad-encrypt-buffer-too-small
+          git rebase upstream/main
+          python3 - <<'PY'
+          import pathlib
+          p=pathlib.Path('src/ossl/aes.rs'); s=p.read_text()
+          old='''        if self.mech == CKM_AES_CBC_PAD {
+              /* One-shot encryption must report the padded length on
+               * CKR_BUFFER_TOO_SMALL, not just the whole blocks that
+               * encrypt_update would emit. Check before consuming any
+               * input so the caller can retry with the reported size. */
+              let needed = self.encryption_len(plain.len(), true)?;
+              if cipher.len() < needed {
+                  return Err(error::Error::buf_too_small(needed));
+              }
+          }
+          '''
+          new='''        /* One-shot encryption must report the full output length on
+           * CKR_BUFFER_TOO_SMALL (for CBC_PAD, the padded length, not just
+           * the whole blocks that encrypt_update would emit). Check before
+           * consuming any input so the caller can retry with the reported
+           * size. encryption_len() is correct for every cipher. */
+          let needed = self.encryption_len(plain.len(), true)?;
+          if cipher.len() < needed {
+              return Err(error::Error::buf_too_small(needed));
+          }
+          '''
+          assert old in s, 'encrypt block not found'
+          s=s.replace(old,new)
+          anchor='''    fn decrypt(&mut self, cipher: &[u8], plain: &mut [u8]) -> Result<usize> {
+          if self.state != OpIntState::Initialized {
+              self.state = OpIntState::Finalized;
+              return Err(CKR_OPERATION_NOT_INITIALIZED)?;
+          }
+          '''
+          assert anchor in s, 'decrypt anchor not found'
+          add='''        /* Symmetric to encrypt(): report the full output length on
+           * CKR_BUFFER_TOO_SMALL before consuming any input. */
+          let needed = self.decryption_len(cipher.len(), true)?;
+          if plain.len() < needed {
+              return Err(error::Error::buf_too_small(needed));
+          }
+          '''
+          s=s.replace(anchor,anchor+add,1)
+          p.write_text(s)
+          PY
+          cargo fmt
+          git diff --stat
+          cargo test test_aes_cbc_pad_encrypt_buffer_too_small_reports_padded_len
+          git add -A
+          git reset --soft upstream/main
+          git commit -m "Report padded length for one-shot AES-CBC-PAD encrypt into a short buffer" -m "Fixes #652. One-shot AES-CBC-PAD encryption checked the output buffer against the unpadded length, so a buffer too small for the padded ciphertext was not reported with the length the caller actually needs. Always check encryption_len() before encrypting (it is correct for every cipher) and, for symmetry, decryption_len() before decrypting, returning buffer_too_small with the needed length before consuming any input so the caller can retry." -m "Signed-off-by: Muhammad Naseer <97465342+solohackerzorg@users.noreply.github.com>"
+          git log --oneline upstream/main..HEAD
+          git push --force-with-lease origin fix/aes-cbc-pad-encrypt-buffer-too-small

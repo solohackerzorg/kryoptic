@@ -32,7 +32,7 @@ jobs:
               s=s.replace('if !writable {','if !Self::session_is_writable(session_info) {')
               s=s.replace('self.insert_object(s_handle, writable,','self.insert_object(s_handle, session_info,')
               s=s.replace('insert_object(s_handle, writable,','insert_object(s_handle, &session_info,')
-              s=s.replace('insert_object(CK_INVALID_HANDLE, true,','insert_object(CK_INVALID_HANDLE, &CK_SESSION_INFO { slotID: 0, state: CKS_RW_PUBLIC_SESSION, flags: 0 },')
+              s=s.replace('insert_object(CK_INVALID_HANDLE, true,','insert_object(CK_INVALID_HANDLE, &CK_SESSION_INFO { slotID: 0, state: CKS_RW_PUBLIC_SESSION, flags: 0, ulDeviceError: 0 },')
               if s!=o:
                   p.write_text(s); print('edited',p)
           p=pathlib.Path('src/token.rs'); s=p.read_text()

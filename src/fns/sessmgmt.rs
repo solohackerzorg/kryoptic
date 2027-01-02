@@ -10,12 +10,12 @@ use crate::error::Result;
 use crate::log_debug;
 use crate::mechanism::{
     Decryption, Digest, Encryption, MsgDecryption, MsgEncryption,
-    SearchOperation, Sign, Verify,
+    SearchOperation, Sign, Verify, VerifySignature,
 };
 use crate::misc::{bytes_to_slice, bytes_to_slice_mut};
 use crate::object::Object;
 use crate::pkcs11::*;
-use crate::STATE;
+use crate::{report_reqsize, STATE};
 
 #[inline(always)]
 fn open_session(
@@ -186,7 +186,8 @@ fn get_operation_state(
     let state: &mut [u8] = bytes_to_slice_mut(operation_state, state_len)?;
     let slot_id = session.get_slot_id();
     let token = rstate.get_token_from_slot(slot_id)?;
-    let outlen = session.state_save(token.get_mechanisms(), state)?;
+    let res = session.state_save(token.get_mechanisms(), state);
+    let outlen = report_reqsize(res, pul_operation_state_len)?;
     unsafe {
         std::ptr::write_unaligned(
             pul_operation_state_len,
@@ -459,12 +460,10 @@ fn session_cancel(s_handle: CK_SESSION_HANDLE, flags: CK_FLAGS) -> Result<()> {
         }
     }
     if flags & CKF_MESSAGE_SIGN != 0 {
-        /* TODO */
-        res = CKR_OPERATION_CANCEL_FAILED;
+        /* TODO: not implemented, so never active: ignore the flag */
     }
     if flags & CKF_MESSAGE_VERIFY != 0 {
-        /* TODO */
-        res = CKR_OPERATION_CANCEL_FAILED;
+        /* TODO: not implemented, so never active: ignore the flag */
     }
     if flags & CKF_FIND_OBJECTS != 0 {
         if session.cancel_operation::<dyn SearchOperation>().is_err() {
@@ -493,6 +492,10 @@ fn session_cancel(s_handle: CK_SESSION_HANDLE, flags: CK_FLAGS) -> Result<()> {
     }
     if flags & CKF_VERIFY != 0 {
         if session.cancel_operation::<dyn Verify>().is_err() {
+            res = CKR_OPERATION_CANCEL_FAILED;
+        }
+        /* C_VerifySignatureInit operations have no flag of their own */
+        if session.cancel_operation::<dyn VerifySignature>().is_err() {
             res = CKR_OPERATION_CANCEL_FAILED;
         }
     }
